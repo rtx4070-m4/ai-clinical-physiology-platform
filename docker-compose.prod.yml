@@ -1,0 +1,70 @@
+version: '3.9'
+
+# Production compose — adds nginx reverse proxy, no volume mounts for hot-reload
+# Usage: docker-compose -f docker-compose.prod.yml up --build -d
+
+services:
+
+  db:
+    image: postgres:16-alpine
+    restart: always
+    environment:
+      POSTGRES_DB:       clinicaldb
+      POSTGRES_USER:     clinicaluser
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-clinicalpass}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clinicaluser -d clinicaldb"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    restart: always
+    environment:
+      DATABASE_URL:                postgresql://clinicaluser:${POSTGRES_PASSWORD:-clinicalpass}@db:5432/clinicaldb
+      SECRET_KEY:                  ${SECRET_KEY:?SECRET_KEY must be set}
+      ANTHROPIC_API_KEY:           ${ANTHROPIC_API_KEY:-}
+      ACCESS_TOKEN_EXPIRE_MINUTES: ${ACCESS_TOKEN_EXPIRE_MINUTES:-1440}
+    depends_on:
+      db:
+        condition: service_healthy
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 2
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://localhost:8000/api/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: always
+    environment:
+      NEXT_PUBLIC_API_URL:       ${FRONTEND_API_URL:-http://backend:8000}
+      NEXT_PUBLIC_ANTHROPIC_KEY: ${ANTHROPIC_API_KEY:-}
+      NODE_ENV:                  production
+    depends_on:
+      backend:
+        condition: service_healthy
+    command: npm start
+
+  nginx:
+    build:
+      context: ./nginx
+      dockerfile: Dockerfile
+    restart: always
+    ports:
+      - "80:80"
+    depends_on:
+      - frontend
+      - backend
+
+volumes:
+  pgdata:
+    driver: local
